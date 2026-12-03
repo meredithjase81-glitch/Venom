@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>FERAL — Prototype</title>
+<style>
+:root{--yellow:#e4d16c;--ink:#e8e2c9;--dark:#11110e;--red:#d45a43}
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#111;color:var(--ink);font-family:Arial,sans-serif}
+#stage{position:fixed;inset:0}canvas{display:block}
+#hud{position:fixed;inset:0;pointer-events:none;text-shadow:0 2px 4px #000}
+#brand{position:absolute;top:18px;left:20px;font-weight:900;letter-spacing:.18em;color:var(--yellow);font-size:22px}
+#status{position:absolute;top:52px;left:20px;font:12px monospace;color:#ddd}
+#cross{position:absolute;left:50%;top:50%;width:12px;height:12px;transform:translate(-50%,-50%);border:1px solid #fff8;border-radius:50%}
+#message{position:absolute;bottom:26px;left:50%;transform:translateX(-50%);font:13px monospace;background:#0009;padding:9px 13px;border:1px solid #b9aa5a66;max-width:90vw;text-align:center}
+#menu{position:fixed;inset:0;display:grid;place-items:center;background:radial-gradient(ellipse,#26251bdb,#080807f5);z-index:5}
+.panel{width:min(440px,92vw);padding:28px;border:1px solid #a99b4d;background:#10100df2;box-shadow:0 20px 80px #000}
+h1{font-size:clamp(48px,12vw,76px);line-height:.9;margin:0;color:var(--yellow);letter-spacing:.07em}
+.sub{font:12px monospace;letter-spacing:.12em;color:#aaa;margin:12px 0 24px}
+p{line-height:1.5;color:#c9c5b2;font-size:14px}
+button{width:100%;margin:6px 0;padding:14px;background:var(--yellow);color:#17160e;border:0;font-weight:900;letter-spacing:.08em;font-size:14px;cursor:pointer}
+button.secondary{background:#28271f;color:#e9e2c1;border:1px solid #77704b}
+#help{font:11px/1.6 monospace;color:#aaa;margin-top:15px}
+#end{display:none;position:fixed;inset:0;z-index:6;place-items:center;background:#080807d9}
+#end .panel{border-color:var(--red)}
+#end h2{color:#e98b75;letter-spacing:.12em}
+@media(max-width:600px){#brand{font-size:18px} .panel{padding:22px}}
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="hud">
+  <div id="brand">FERAL</div><div id="status">PROTOTYPE 0.1 · LEVEL 0</div>
+  <div id="cross"></div><div id="message">Find the exit. Something is moving in the walls.</div>
+</div>
+<div id="menu">
+ <div class="panel">
+  <h1>FERAL</h1><div class="sub">AN UNFINISHED PLACE · PROTOTYPE 0.1</div>
+  <p>Explore the yellow rooms, find the exit, and avoid the thing wandering nearby.</p>
+  <button id="play">ENTER LEVEL 0</button>
+  <button id="lab" class="secondary">MONSTER LAB</button>
+  <button id="forest" class="secondary">FORGOTTEN FOREST</button>
+  <div id="help">DESKTOP: WASD move · mouse look · click to lock mouse · SHIFT run<br>QUEST: Open this page in Quest Browser and press ENTER VR below<br>VR: Grip buttons to push off surfaces · thumbstick to turn/move</div>
+  <button id="vr" class="secondary">ENTER VR</button>
+ </div>
+</div>
+<div id="end"><div class="panel"><h2>YOU WERE FOUND</h2><p>The Crawler caught up with you.</p><button id="again">TRY AGAIN</button><button id="home" class="secondary">MAIN MENU</button></div></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.128.0/three.min.js"></script>
+<script>
+(() => {
+'use strict';
+const $=s=>document.querySelector(s);
+const stage=$('#stage'), menu=$('#menu'), message=$('#message'), status=$('#status');
+if(!window.THREE){message.textContent='Three.js did not load. Check your internet connection.';return;}
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0xaaa36a); scene.fog=new THREE.Fog(0xaaa36a,18,62);
+const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.05,150);
+const rig=new THREE.Group(); rig.add(camera); scene.add(rig); camera.position.set(0,1.65,0);
+const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.5)); renderer.setSize(innerWidth,innerHeight); renderer.xr.enabled=true;
+renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap; stage.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xded9a4,0x343022,1.05));
+const ambient=new THREE.AmbientLight(0x8e895e,.25);scene.add(ambient);
+const mats={
+ wall:new THREE.MeshStandardMaterial({color:0xc9bd68,roughness:1}),
+ wall2:new THREE.MeshStandardMaterial({color:0xb9ae60,roughness:1}),
+ floor:new THREE.MeshStandardMaterial({color:0x665d3c,roughness:1}),
+ ceil:new THREE.MeshStandardMaterial({color:0xb9b9a0,roughness:1}),
+ dark:new THREE.MeshStandardMaterial({color:0x26251d,roughness:1}),
+ eye:new THREE.MeshStandardMaterial({color:0xffd36b,emissive:0x7b3c08})
+};
+const world=new THREE.Group();scene.add(world);
+let walls=[], crawler, exitMesh, level='backrooms', running=false, caught=false, last=performance.now(), yaw=0, pitch=0;
+const colliders=[];
+function box(x,y,z,sx,sy,sz,mat,solid=true,group=world){
+ const m=new THREE.Mesh(new THREE.BoxGeometry(sx,sy,sz),mat);m.position.set(x,y,z);m.castShadow=sy>1;m.receiveShadow=true;group.add(m);
+ if(solid)colliders.push({x,z,hx:sx/2,hz:sz/2,top:y+sy/2,bottom:y-sy/2});
+ return m;
+}
+function clearWorld(){while(world.children.length){const o=world.children.pop();o.geometry?.dispose();if(Array.isArray(o.material))o.material.forEach(m=>m.dispose());else o.material?.dispose();}colliders.length=0;walls=[];crawler=null;exitMesh=null;}
+function buildBackrooms(){
+ clearWorld();scene.background.set(0xaaa36a);scene.fog=new THREE.Fog(0xaaa36a,18,62);
+ box(0,-.15,0,42,.3,42,mats.floor,false);box(0,3.1,0,42,.25,42,mats.ceil,false);
+ // perimeter
+ box(0,1.5,-21,42,3, .5,mats.wall);box(0,1.5,21,42,3,.5,mats.wall);
+ box(-21,1.5,0,.5,3,42,mats.wall);box(21,1.5,0,.5,3,42,mats.wall);
+ // office maze
+ for(let z=-15;z<=15;z+=6){for(let x=-15;x<=15;x+=6){
+   if(Math.abs(x)<5&&Math.abs(z)<5)continue;
+   if(Math.random()>.22){let len=2.5+Math.random()*2.2;let horizontal=Math.random()>.5;
+    box(x,1.5,z,horizontal?len:.35,3,horizontal?.35:len,Math.random()>.5?mats.wall:mats.wall2);}
+ }}
+ // pillars and lights
+ for(let i=0;i<18;i++){let x=(Math.random()-.5)*34,z=(Math.random()-.5)*34;
+   if(Math.abs(x)<4&&Math.abs(z)<4)continue;
+   box(x,1.5,z,.45,3,.45,mats.wall2);
+ }
+ for(let x=-15;x<=15;x+=10)for(let z=-15;z<=15;z+=10){
+  const light=new THREE.PointLight(0xffe9a1,1.15,12);light.position.set(x,2.8,z);world.add(light);
+  const panel=new THREE.Mesh(new THREE.BoxGeometry(2.2,.08,1),new THREE.MeshBasicMaterial({color:0xfff4c0}));panel.position.set(x,2.92,z);world.add(panel);
+ }
+ exitMesh=box(0,1.2,-19.9,2.2,2.4,.2,new THREE.MeshStandardMaterial({color:0x3d4a35}),false);
+ const sign=new THREE.Mesh(new THREE.BoxGeometry(2.4,.4,.12),new THREE.MeshBasicMaterial({color:0xc5b64e}));sign.position.set(0,2.8,-19.6);world.add(sign);
+ rig.position.set(0,0,15);
+}
+function buildLab(){
+ clearWorld();scene.background.set(0x24272b);scene.fog=new THREE.Fog(0x24272b,22,70);
+ box(0,-.15,0,36,.3,36,mats.dark,false);
+ for(let x=-16;x<=16;x+=8){box(x,2,0,.35,4,34,mats.dark);box(0,2,x,34,4,.35,mats.dark);}
+ for(let i=0;i<8;i++)box((i-3.5)*3,1.2,(i%2?5:-5),2.5,.4,2.5,mats.wall2);
+ const l=new THREE.PointLight(0x70d6df,2,30);l.position.set(0,3,0);world.add(l);rig.position.set(0,0,13);
+}
+function buildForest(){
+ clearWorld();scene.background.set(0x1c3028);scene.fog=new THREE.Fog(0x1c3028,18,70);
+ box(0,-.2,0,100,.4,100,new THREE.MeshStandardMaterial({color:0x293b2c}),false);
+ for(let i=0;i<90;i++){let x=(Math.random()-.5)*90,z=(Math.random()-.5)*90;
+  if(Math.abs(x)<4&&Math.abs(z)<4)continue;
+  const trunk=box(x,2,z,.65,4,.65,new THREE.MeshStandardMaterial({color:0x4a3828}));
+  const crown=new THREE.Mesh(new THREE.ConeGeometry(2.3,5,7),new THREE.MeshStandardMaterial({color:0x294a34}));crown.position.set(x,5.5,z);world.add(crown);
+ }
+ rig.position.set(0,0,15);
+}
+function makeCrawler(){
+ const g=new THREE.Group();
+ const body=new THREE.Mesh(new THREE.SphereGeometry(.62,16,12),new THREE.MeshStandardMaterial({color:0x171715,roughness:1}));body.scale.set(1.2,.8,1.5);body.position.y=.85;g.add(body);
+ const head=new THREE.Mesh(new THREE.SphereGeometry(.38,16,12),mats.dark);head.position.set(0,1.15,-.75);g.add(head);
+ for(let s of [-1,1]){const eye=new THREE.Mesh(new THREE.SphereGeometry(.075,8,8),mats.eye);eye.position.set(s*.17,1.22,-1.08);g.add(eye);}
+ for(let s of [-1,1])for(let i=0;i<2;i++){const limb=new THREE.Mesh(new THREE.CylinderGeometry(.07,.11,1.2,7),mats.dark);limb.position.set(s*.65,.48,(i?-.65:.55));limb.rotation.z=s*.55;g.add(limb);}
+ scene.add(g);g.position.set(9,0,-7);g.userData.phase=Math.random()*6;return g;
+}
+function start(which){
+ level=which;menu.style.display='none';$('#end').style.display='none';caught=false;running=true;
+ if(which==='lab')buildLab();else if(which==='forest')buildForest();else buildBackrooms();
+ crawler=makeCrawler();status.textContent='PROTOTYPE 0.1 · '+(which==='lab'?'MONSTER LAB':which==='forest'?'FORGOTTEN FOREST':'LEVEL 0');
+ message.textContent='Find the exit. Keep moving.';
+}
+function stop(){running=false;menu.style.display='grid';$('#end').style.display='none';}
+function hitTest(){
+ const p=rig.position;
+ for(const c of colliders){if(p.x>c.x-c.hx-.35&&p.x<c.x+c.hx+.35&&p.z>c.z-c.hz-.35&&p.z<c.z+c.hz+.35&&p.y<c.top&&p.y>c.bottom-1.5)return true;}
+ return false;
+}
+const keys={};addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='Escape'&&running)stop();});
+addEventListener('keyup',e=>keys[e.code]=false);
+let locked=false;
+renderer.domElement.addEventListener('click',()=>{if(running&&!renderer.xr.isPresenting)renderer.domElement.requestPointerLock?.();});
+document.addEventListener('pointerlockchange',()=>locked=document.pointerLockElement===renderer.domElement);
+document.addEventListener('mousemove',e=>{if(locked){yaw-=e.movementX*.0022;pitch=Math.max(-1.35,Math.min(1.35,pitch-e.movementY*.002));camera.rotation.set(pitch,yaw,0,'YXZ');}});
+let moveX=0,moveZ=0;
+function updateDesktop(dt){
+ let f=(keys.KeyW?1:0)-(keys.KeyS?1:0),s=(keys.KeyD?1:0)-(keys.KeyA?1:0);
+ const speed=keys.ShiftLeft?7:4.2, len=Math.hypot(f,s)||1;f/=len;s/=len;
+ const dx=(Math.sin(yaw)*f+Math.cos(yaw)*s)*speed*dt;
+ const dz=(-Math.cos(yaw)*f+Math.sin(yaw)*s)*speed*dt;
+ rig.position.x+=dx;if(hitTest())rig.position.x-=dx;
+ rig.position.z+=dz;if(hitTest())rig.position.z-=dz;
+}
+const controllerData=[];
+for(let i=0;i<2;i++){
+ const c=renderer.xr.getController(i);scene.add(c);
+ const grip=renderer.xr.getControllerGrip(i);scene.add(grip);
+ controllerData.push({c,grip,pressed:false,last:new THREE.Vector3(),hasLast:false});
+ c.addEventListener('selectstart',()=>{controllerData[i].pressed=true;});
+ c.addEventListener('selectend',()=>{controllerData[i].pressed=false;controllerData[i].hasLast=false;});
+}
+function updateVR(dt){
+ const session=renderer.xr.getSession();if(!session)return;
+ for(const d of controllerData){
+  const gp=d.grip;
+  if(!gp.visible)continue;
+  const pos=new THREE.Vector3();gp.getWorldPosition(pos);
+  if(d.pressed&&d.hasLast){
+   const delta=d.last.clone().sub(pos);delta.y=0;delta.multiplyScalar(1.8);
+   rig.position.add(delta);
+   const old=rig.position.clone();if(hitTest())rig.position.copy(old.sub(delta));
+  }
+  d.last.copy(pos);d.hasLast=true;
+ }
+}
+function updateCrawler(dt,t){
+ if(!crawler||!running)return;
+ const p=rig.position, c=crawler.position;
+ const dx=p.x-c.x,dz=p.z-c.z,dist=Math.hypot(dx,dz);
+ if(level==='lab')return;
+ if(dist>1.35){const speed=level==='forest'?1.6:1.9;c.x+=dx/(dist||1)*speed*dt;c.z+=dz/(dist||1)*speed*dt;}
+ crawler.rotation.y=Math.atan2(dx,dz);crawler.position.y=.04+Math.sin(t*.006)*.06;
+ if(dist<1.35&&!caught){caught=true;running=false;$('#end').style.display='grid';}
+}
+function checkExit(){
+ if(level==='backrooms'&&rig.position.z<-18&&Math.abs(rig.position.x)<2.2){message.textContent='EXIT FOUND — YOU ESCAPED THE LEVEL';running=false;setTimeout(()=>{stop();},2200);}
+}
+function animate(now){
+ const dt=Math.min((now-last)/1000,.04);last=now;
+ if(running){
+  if(renderer.xr.isPresenting)updateVR(dt);else updateDesktop(dt);
+  updateCrawler(dt,now);checkExit();
+ }
+ renderer.render(scene,camera);
+}
+renderer.setAnimationLoop(animate);
+$('#play').onclick=()=>start('backrooms');$('#lab').onclick=()=>start('lab');$('#forest').onclick=()=>start('forest');
+$('#again').onclick=()=>start(level);$('#home').onclick=stop;
+$('#vr').onclick=async()=>{
+ try{
+  if(!navigator.xr){message.textContent='WebXR is not available in this browser. Open this page in Meta Quest Browser over HTTPS.';return;}
+  const supported=await navigator.xr.isSessionSupported('immersive-vr');
+  if(!supported){message.textContent='VR is not supported here. Use Meta Quest Browser over HTTPS.';return;}
+  const session=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','bounded-floor','hand-tracking']});
+  await renderer.xr.setSession(session);start('backrooms');
+  session.addEventListener('end',()=>{stop();});
+ }catch(e){message.textContent='Could not start VR: '+e.message;}
+};
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+buildBackrooms();
+})();
+</script>
+</body>
+</html>
